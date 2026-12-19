@@ -28,8 +28,10 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.79",
+    "@ai-sdk/google": "^2.0.115",
     "@ai-sdk/react": "^3.0.193",
     "@anthropic-ai/sdk": "^0.98.0",
+    "@google/genai": "^3.12.0",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "@supabase/ssr": "^0.10.3",

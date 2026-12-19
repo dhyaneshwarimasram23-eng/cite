@@ -172,24 +172,28 @@ BEGIN
     SELECT 1 FROM information_schema.tables
     WHERE table_schema = 'realtime' AND table_name = 'messages'
   ) THEN
-    EXECUTE 'ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY';
-    EXECUTE 'DROP POLICY IF EXISTS cite_conversation_channels ON realtime.messages';
-    EXECUTE $pol$
-      CREATE POLICY cite_conversation_channels ON realtime.messages
-        FOR SELECT
-        TO authenticated
-        USING (
-          EXISTS (
-            SELECT 1
-            FROM public.conversations c
-            WHERE realtime.topic() IN (
-                'messages:' || c.id::text,
-                'presence:conversation:' || c.id::text
-              )
-              AND public.is_member_of(c.org_id)
+    BEGIN
+      EXECUTE 'ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY';
+      EXECUTE 'DROP POLICY IF EXISTS cite_conversation_channels ON realtime.messages';
+      EXECUTE $pol$
+        CREATE POLICY cite_conversation_channels ON realtime.messages
+          FOR SELECT
+          TO authenticated
+          USING (
+            EXISTS (
+              SELECT 1
+              FROM public.conversations c
+              WHERE realtime.topic() IN (
+                  'messages:' || c.id::text,
+                  'presence:conversation:' || c.id::text
+                )
+                AND public.is_member_of(c.org_id)
+            )
           )
-        )
-    $pol$;
+      $pol$;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE 'Skipping realtime.messages RLS (not table owner)';
+    END;
   END IF;
 END $$;
 

@@ -1,4 +1,4 @@
-import { optionalEnv } from "@/lib/env";
+﻿import { optionalEnv } from "@/lib/env";
 import type { DocumentLocation } from "@/lib/ingestion/location";
 
 import type {
@@ -9,12 +9,12 @@ import type {
   TextSegment,
 } from "./types";
 
-const API_BASE = "https://api.cloud.llamaindex.ai/api/v1/parsing";
+const API_BASE = "https://api.cloud.llamaindex.ai/api/v2/parse";
 const POLL_INTERVAL_MS = 2_000;
 const MAX_POLL_ATTEMPTS = 300; // 10 minutes
 
 /**
- * LlamaParse-backed PDF parser. Requires LLAMA_CLOUD_API_KEY.
+ * LlamaParse v2-backed PDF parser. Requires LLAMA_CLOUD_API_KEY.
  *
  * Uses direct REST calls because the official Node SDKs ship ESM-incompatible
  * directory imports that break the Next.js bundler.
@@ -36,10 +36,11 @@ export class PdfParser implements DocumentParser {
     }
 
     const jobId = await uploadJob(apiKey, buffer, opts.filename, opts.mimeType);
-    await waitForJob(apiKey, jobId);
-    const result = await fetchJsonResult(apiKey, jobId);
+    const result = await waitForAndFetchResult(apiKey, jobId);
 
-    const parts: NormalizedPart[] = result.pages.map((page, index) => {
+    const pages = result.items?.pages ?? result.pages ?? [];
+
+    const parts: NormalizedPart[] = pages.map((page, index) => {
       const items = page.items ?? [];
       const segments: TextSegment[] = [];
       let cursor = 0;
@@ -89,7 +90,13 @@ async function uploadJob(
 ): Promise<string> {
   const form = new FormData();
   form.append("file", new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
-  form.append("parse_mode", "parse_page_with_agent");
+  form.append(
+    "configuration",
+    JSON.stringify({
+      tier: "agentic",
+      version: "latest",
+    }),
+  );
 
   const res = await fetch(`${API_BASE}/upload`, {
     method: "POST",
@@ -103,40 +110,42 @@ async function uploadJob(
   return data.id;
 }
 
-async function waitForJob(apiKey: string, jobId: string): Promise<void> {
+async function waitForAndFetchResult(apiKey: string, jobId: string): Promise<V2ParseResult> {
   for (let i = 0; i < MAX_POLL_ATTEMPTS; i++) {
-    const res = await fetch(`${API_BASE}/job/${jobId}`, {
+    const res = await fetch(`${API_BASE}/${jobId}?expand=items`, {
       headers: { Authorization: `Bearer ${apiKey}` },
     });
     if (!res.ok) {
       throw new Error(`LlamaParse status check failed (${res.status}): ${await res.text()}`);
     }
-    const body = (await res.json()) as { status: string; error_message?: string };
-    if (body.status === "SUCCESS") return;
-    if (body.status === "ERROR" || body.status === "CANCELLED") {
-      throw new Error(`LlamaParse job ${body.status}: ${body.error_message ?? "no detail"}`);
+    const body = (await res.json()) as V2ParseResult;
+    const status = body.job?.status ?? body.status;
+
+    if (status === "COMPLETED" || status === "SUCCESS") return body;
+    if (status === "FAILED" || status === "ERROR" || status === "CANCELLED") {
+      const detail = body.job?.error_message ?? body.error_message ?? "no detail";
+      throw new Error(`LlamaParse job ${status}: ${detail}`);
     }
     await sleep(POLL_INTERVAL_MS);
   }
   throw new Error("LlamaParse job timed out");
 }
 
-async function fetchJsonResult(apiKey: string, jobId: string): Promise<JsonResult> {
-  const res = await fetch(`${API_BASE}/job/${jobId}/result/json`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-  if (!res.ok) {
-    throw new Error(`LlamaParse result fetch failed (${res.status}): ${await res.text()}`);
-  }
-  return (await res.json()) as JsonResult;
-}
-
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-interface JsonResult {
-  pages: PageRaw[];
+interface V2ParseResult {
+  status?: string;
+  error_message?: string;
+  job?: {
+    status: string;
+    error_message?: string;
+  };
+  items?: {
+    pages?: PageRaw[];
+  };
+  pages?: PageRaw[];
 }
 
 interface PageRaw {
@@ -150,12 +159,25 @@ interface PageItem {
   md?: string;
   value?: string;
   bBox?: { x: number; y: number; w: number; h: number };
-  bbox?: [number, number, number, number] | { x0: number; y0: number; x1: number; y1: number };
+  bbox?:
+    | [number, number, number, number]
+    | { x0: number; y0: number; x1: number; y1: number }
+    | Array<{ x: number; y: number; w: number; h: number }>;
 }
 
 function pickBbox(item: PageItem): [number, number, number, number] {
-  if (Array.isArray(item.bbox) && item.bbox.length === 4) {
-    return item.bbox;
+  if (Array.isArray(item.bbox) && item.bbox.length > 0) {
+    if (typeof item.bbox[0] === "number" && item.bbox.length === 4) {
+      return item.bbox as [number, number, number, number];
+    }
+    const first = item.bbox[0] as { x?: number; y?: number; w?: number; h?: number };
+    if (first && typeof first === "object" && "x" in first && "y" in first) {
+      const x = first.x ?? 0;
+      const y = first.y ?? 0;
+      const w = first.w ?? 0;
+      const h = first.h ?? 0;
+      return [x, y, x + w, y + h];
+    }
   }
   if (item.bbox && typeof item.bbox === "object" && "x0" in item.bbox) {
     return [item.bbox.x0, item.bbox.y0, item.bbox.x1, item.bbox.y1];

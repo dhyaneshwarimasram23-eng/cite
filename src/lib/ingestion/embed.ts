@@ -1,13 +1,15 @@
-import { requireEnv } from "@/lib/env";
+﻿import { requireEnv } from "@/lib/env";
 
 import { countTokens } from "./chunk";
 
 const ENDPOINT = "https://api.voyageai.com/v1/embeddings";
 const MODEL = "voyage-3-large";
-const MAX_BATCH_ITEMS = 128;
-// Voyage caps a single request at 120k tokens; stay under it with headroom
-// since countTokens is an approximation of the provider's own tokenizer.
-const MAX_BATCH_TOKENS = 100_000;
+const MAX_BATCH_ITEMS = 64;
+// Free-tier Voyage AI accounts without a payment method are limited to
+// 3 RPM and 10k TPM. Keep each batch under 8k tokens for headroom.
+const MAX_BATCH_TOKENS = 4_000;
+// Wait 22s between batches so we stay under 3 requests per minute.
+const BATCH_DELAY_MS = 22_000;
 // voyage-3-large supports 256, 512, 1024 (default), and 2048. We pick 2048
 // to match the `halfvec(2048)` column in the embeddings table. The API
 // returns 1024 if this is omitted, which then fails the INSERT with
@@ -17,15 +19,19 @@ const OUTPUT_DIMENSION = 2048;
 /**
  * Calls the Voyage REST API directly: the official SDK ships ESM-incompatible
  * directory imports that break the Next.js bundler. Batches by both item count
- * (<=128) and accumulated tokens (under Voyage's 120k-per-request limit), with
- * exponential backoff on 429 / 5xx.
+ * and accumulated tokens, with throttling and backoff on 429 / 5xx.
  */
 export async function embedTexts(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
   const apiKey = requireEnv("VOYAGE_API_KEY");
   const out: number[][] = [];
+  const batches = planBatches(texts);
 
-  for (const batch of planBatches(texts)) {
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i]!;
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, BATCH_DELAY_MS));
+    }
     const data = await withRetry(() =>
       callEmbed(apiKey, {
         input: batch,
@@ -108,7 +114,7 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
       lastErr = err;
       const status = (err as { status?: number }).status ?? 0;
       if (status >= 400 && status < 500 && status !== 429) throw err;
-      const delay = 250 * 2 ** i;
+      const delay = status === 429 ? BATCH_DELAY_MS : 250 * 2 ** i;
       await new Promise((r) => setTimeout(r, delay));
     }
   }

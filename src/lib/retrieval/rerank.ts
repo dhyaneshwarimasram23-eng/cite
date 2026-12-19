@@ -1,4 +1,4 @@
-import "server-only";
+﻿import "server-only";
 
 import { optionalEnv } from "@/lib/env";
 
@@ -10,7 +10,7 @@ const MODEL = "rerank-2.5";
 /**
  * Voyage Rerank 2.5 cross-encoder over (query, chunk) pairs, run after RRF to
  * pick the final top-K. No-op (returns the input unchanged) when VOYAGE_API_KEY
- * is missing — retrieval still works, at lower quality; covered by rerank.test.ts.
+ * is missing or rate-limited (429) — retrieval still works using RRF order.
  */
 export async function rerank(
   query: string,
@@ -33,6 +33,10 @@ export async function rerank(
       top_k: topK,
     }),
   });
+  if (res.status === 429) {
+    console.warn("Voyage rerank rate-limited (429); falling back to hybrid RRF order.");
+    return chunks.slice(0, topK);
+  }
   if (!res.ok) {
     throw new Error(`Voyage rerank failed (${res.status}): ${await res.text()}`);
   }
